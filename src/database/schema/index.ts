@@ -1,5 +1,6 @@
 import {
   integer,
+  index,
   real,
   sqliteTable,
   text,
@@ -225,103 +226,130 @@ export const movimientosInventario = sqliteTable('movimientos_inventario', {
     .$defaultFn(() => new Date()),
 });
 
-export const pedidos = sqliteTable('pedidos', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
+export const pedidos = sqliteTable(
+  'pedidos',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
 
-  clienteId: integer('cliente_id')
-    .notNull()
-    .references(() => clientes.id),
+    clienteId: integer('cliente_id')
+      .notNull()
+      .references(() => clientes.id),
 
-  estado: text('estado').notNull().default('REVISION'),
-  estadoPago: text('estado_pago').notNull().default('NO_PAGADO'),
+    estado: text('estado').notNull().default('REVISION'),
+    estadoPago: text('estado_pago').notNull().default('NO_PAGADO'),
 
-  prioridad: integer('prioridad').notNull().default(0),
+    prioridad: integer('prioridad').notNull().default(0),
 
-  servicio: text('servicio').notNull(),
+    servicio: text('servicio').notNull(),
 
-  ancho: real('ancho').notNull(),
+    ancho: real('ancho').notNull(),
 
-  largo: real('largo').notNull(),
+    largo: real('largo').notNull(),
 
-  aplicaPromocion: integer('aplica_promocion', { mode: 'boolean' })
-    .notNull()
-    .default(false),
+    aplicaPromocion: integer('aplica_promocion', { mode: 'boolean' })
+      .notNull()
+      .default(false),
 
-  // Precio calculado automáticamente según las tarifas configuradas.
-  precioCalculado: real('precio_calculado'),
+    // Precio calculado automáticamente según las tarifas configuradas.
+    precioCalculado: real('precio_calculado'),
 
-  // Precio especial establecido manualmente.
-  precioEspecial: real('precio_especial'),
+    // Precio especial establecido manualmente.
+    precioEspecial: real('precio_especial'),
 
-  //monto destiado para el creador del software.
-  aporteDesarrollador: real('aporte_desarrollador').default(0),
+    //monto destiado para el creador del software.
+    aporteDesarrollador: real('aporte_desarrollador').default(0),
 
-  valorCobrar: real('valor_cobrar'),
+    valorCobrar: real('valor_cobrar'),
 
-  costoDiseno: real('costo_diseno').notNull().default(0),
-  // Usuario que estableció el precio especial.
-  precioEspecialUsuarioId: integer('precio_especial_usuario_id').references(
-    () => usuarios.id,
-  ),
-  // Fecha en que se estableció el precio especial.
-  precioEspecialFecha: integer('precio_especial_fecha', {
-    mode: 'timestamp',
-  }),
+    costoDiseno: real('costo_diseno').notNull().default(0),
+    // Usuario que estableció el precio especial.
+    precioEspecialUsuarioId: integer('precio_especial_usuario_id').references(
+      () => usuarios.id,
+    ),
+    // Fecha en que se estableció el precio especial.
+    precioEspecialFecha: integer('precio_especial_fecha', {
+      mode: 'timestamp',
+    }),
 
-  contraer: integer('contraer', {
-    mode: 'boolean',
-  }),
+    contraer: integer('contraer', {
+      mode: 'boolean',
+    }),
 
-  velocidad: integer('velocidad'),
+    velocidad: integer('velocidad'),
 
-  obturacion: integer('obturacion', {
-    mode: 'boolean',
-  }),
+    obturacion: integer('obturacion', {
+      mode: 'boolean',
+    }),
 
-  observaciones: text('observaciones'),
+    observaciones: text('observaciones'),
 
-  fechaEntrega: integer('fecha_entrega', {
-    mode: 'timestamp',
-  }),
+    fechaEntrega: integer('fecha_entrega', {
+      mode: 'timestamp',
+    }),
 
-  createdAt: integer('created_at', {
-    mode: 'timestamp',
-  })
-    .notNull()
-    .$defaultFn(() => new Date()),
+    createdAt: integer('created_at', {
+      mode: 'timestamp',
+    })
+      .notNull()
+      .$defaultFn(() => new Date()),
 
-  updatedAt: integer('updated_at', {
-    mode: 'timestamp',
-  })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+    updatedAt: integer('updated_at', {
+      mode: 'timestamp',
+    })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index('idx_pedidos_estado_created_priority_id').on(
+      table.estado,
+      table.createdAt,
+      table.prioridad,
+      table.id,
+    ),
+    index('idx_pedidos_updated_at_estado').on(table.updatedAt, table.estado),
+    index('idx_pedidos_estado_pago_estado_created').on(
+      table.estadoPago,
+      table.estado,
+      table.createdAt,
+      table.id,
+    ),
+  ],
+);
 
-export const historialPedidos = sqliteTable('historial_pedidos', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
+export const historialPedidos = sqliteTable(
+  'historial_pedidos',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
 
-  pedidoId: integer('pedido_id')
-    .notNull()
-    .references(() => pedidos.id),
+    pedidoId: integer('pedido_id')
+      .notNull()
+      .references(() => pedidos.id),
 
-  usuarioId: integer('usuario_id')
-    .notNull()
-    .references(() => usuarios.id),
+    usuarioId: integer('usuario_id')
+      .notNull()
+      .references(() => usuarios.id),
 
-  estadoAnterior: text('estado_anterior'),
+    estadoAnterior: text('estado_anterior'),
 
-  estadoNuevo: text('estado_nuevo'),
+    estadoNuevo: text('estado_nuevo'),
 
-  estadoPagoAnterior: text('estado_pago_anterior'),
+    estadoPagoAnterior: text('estado_pago_anterior'),
 
-  estadoPagoNuevo: text('estado_pago_nuevo'),
+    estadoPagoNuevo: text('estado_pago_nuevo'),
 
-  createdAt: integer('created_at', {
-    mode: 'timestamp',
-  })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+    createdAt: integer('created_at', {
+      mode: 'timestamp',
+    })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index('idx_historial_pedidos_pedido_created').on(
+      table.pedidoId,
+      table.createdAt,
+    ),
+  ],
+);
 
 export const pagos = sqliteTable('pagos', {
   id: integer('id').primaryKey({ autoIncrement: true }),

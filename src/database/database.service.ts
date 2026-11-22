@@ -1,8 +1,10 @@
 import 'dotenv/config';
 
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { createClient } from '@libsql/client';
+import { createClient, type Client } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
+import { ApiMetricsService } from '../metrics/api-metrics.service';
+import { instrumentLibSqlClient } from '../metrics/instrument-libsql-client';
 
 const LOCAL_DATABASE_URL = 'file:./local.db';
 
@@ -30,8 +32,16 @@ const databaseConfig = leerConfiguracionBaseDatos();
 
 @Injectable()
 export class DatabaseService implements OnModuleInit {
-  private readonly client = createClient(databaseConfig);
-  readonly db = drizzle({ client: this.client });
+  private readonly client: Client;
+  readonly db: ReturnType<typeof drizzle>;
+
+  constructor(private readonly apiMetrics: ApiMetricsService) {
+    this.client = instrumentLibSqlClient(
+      createClient(databaseConfig),
+      apiMetrics,
+    );
+    this.db = drizzle({ client: this.client });
+  }
 
   async onModuleInit() {
     const result = await this.client.execute('SELECT 1 as ok');

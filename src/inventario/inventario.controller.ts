@@ -57,6 +57,12 @@ export class InventarioController {
     return resultado;
   }
 
+  private async notificarCambioCliente<T>(operacion: Promise<T>): Promise<T> {
+    const resultado = await operacion;
+    this.pedidosGateway.emitirClientesActualizados();
+    return resultado;
+  }
+
   @Post('auth/login')
   async login(@Body() datos: LoginInventarioDto) {
     const usuario = await this.inventarioService.validarCredenciales(
@@ -215,7 +221,9 @@ export class InventarioController {
   @UseGuards(InventarioAuthGuard, RolesGuard)
   @Roles('ADMIN', 'NORMAL')
   crearCliente(@Body() datos: CrearClienteDto) {
-    return this.notificarCambio(this.inventarioService.crearCliente(datos));
+    return this.notificarCambioCliente(
+      this.inventarioService.crearCliente(datos),
+    );
   }
 
   @Patch('clientes/:id')
@@ -225,7 +233,7 @@ export class InventarioController {
     @Param('id', ParseIntPipe) id: number,
     @Body() datos: ActualizarClienteDto,
   ) {
-    return this.notificarCambio(
+    return this.notificarCambioCliente(
       this.inventarioService.actualizarCliente(id, datos),
     );
   }
@@ -234,7 +242,9 @@ export class InventarioController {
   @UseGuards(InventarioAuthGuard, RolesGuard)
   @Roles('ADMIN')
   eliminarCliente(@Param('id', ParseIntPipe) id: number) {
-    return this.notificarCambio(this.inventarioService.eliminarCliente(id));
+    return this.notificarCambioCliente(
+      this.inventarioService.eliminarCliente(id),
+    );
   }
 
   @Get('productos/venta')

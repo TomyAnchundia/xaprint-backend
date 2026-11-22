@@ -66,6 +66,29 @@ base local, ejecuta `pnpm run db:local:push` para sincronizar el esquema.
 El PDF es un comprobante interno no tributario y no reemplaza una factura
 autorizada por el SRI.
 
+## Carga de pedidos
+
+Antes de desplegar la carga paginada de pedidos, aplica
+`migrations/20261122000000_pedidos_paginacion/migration.sql` a la base de Turso.
+Los índices permiten buscar el historial solo para los pedidos de cada página y
+ordenar/filtrar la lista sin recorrer innecesariamente esas tablas. En la base
+local, ejecuta `pnpm run db:local:push` para sincronizar el esquema. Despliega
+primero el backend y después el frontend; la versión nueva del frontend usa las
+rutas paginadas que incorpora el backend.
+
+## Métricas de uso de la API
+
+El backend registra cada cinco minutos un resumen JSON por ruta HTTP con el
+número de solicitudes, errores, duración y operaciones/consultas enviadas al
+cliente LibSQL. También cuenta las filas devueltas por esas operaciones. Los
+registros no incluyen SQL, parámetros, tokens ni cuerpos de solicitudes. Cada
+instancia del backend produce sus propios resúmenes.
+
+`API_METRICS_INTERVAL_MS` permite cambiar el intervalo en milisegundos. El
+contador de consultas y filas devueltas ayuda a comparar rutas, pero no equivale
+directamente a las unidades de lectura que factura Turso. Las operaciones
+ejecutadas fuera de una solicitud HTTP no se atribuyen a una ruta.
+
 ## Referencias de imagen para pedidos
 
 Las imágenes de referencia se guardan en un bucket privado de Supabase Storage;

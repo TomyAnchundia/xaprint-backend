@@ -26,7 +26,7 @@ export class ClientesController {
 
   private async notificarCambio<T>(operacion: Promise<T>): Promise<T> {
     const resultado = await operacion;
-    this.pedidosGateway.emitirInventarioActualizado();
+    this.pedidosGateway.emitirClientesActualizados();
     return resultado;
   }
 

@@ -167,9 +167,12 @@ export class PedidosGateway {
     this.server.emit('finanzasActualizadas');
   }
 
+  emitirClientesActualizados() {
+    this.server.emit('clientesActualizados');
+  }
+
   emitirInventarioActualizado() {
     this.server.emit('inventarioActualizado');
-    this.emitirFinanzasActualizadas();
   }
 
   @SubscribeMessage('transferencia:invitar')

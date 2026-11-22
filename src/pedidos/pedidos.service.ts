@@ -3,7 +3,18 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { desc, eq, inArray, max, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  lt,
+  max,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import {
   clientes,
@@ -25,6 +36,19 @@ export const ESTADOS_PEDIDO = [
   'CANCELADO',
 ] as const;
 export type EstadoPedido = (typeof ESTADOS_PEDIDO)[number];
+export type FiltrosPaginaPedidos = {
+  estado: 'TODOS' | 'REVISION' | 'IMPRIMIENDO' | 'LISTO' | 'ENTREGADO';
+  servicio: 'TODOS' | 'UV' | 'TEXTIL_31' | 'TEXTIL_58';
+  busqueda: string;
+  cursor?: string;
+  limite: number;
+};
+type UsuarioPedido = { rol: string; area: string | null };
+type CursorPedidos = {
+  createdAt: string;
+  prioridad: number;
+  id: number;
+};
 type PedidoConsulta = {
   id: number;
   clienteId: number | null;
@@ -54,6 +78,46 @@ type PedidoConsulta = {
   updatedAt: Date;
   fechaUltimoCambioEstado: Date | null;
 };
+
+const ESTADOS_LISTA = ['REVISION', 'IMPRIMIENDO', 'LISTO'] as const;
+const ESTADOS_NOTA_VENTA = [
+  'REVISION',
+  'IMPRIMIENDO',
+  'LISTO',
+  'ENTREGADO',
+] as const;
+export const TAMANO_MAXIMO_PAGINA = 100;
+
+function normalizarTexto(valor: string) {
+  return valor
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('es');
+}
+
+function obtenerIntervaloHoyGuayaquil() {
+  const partesFecha = new Intl.DateTimeFormat('en', {
+    timeZone: 'America/Guayaquil',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+    .formatToParts(new Date())
+    .reduce<Record<string, string>>((partes, parte) => {
+      partes[parte.type] = parte.value;
+      return partes;
+    }, {});
+  const inicio = new Date(
+    Date.UTC(
+      Number(partesFecha.year),
+      Number(partesFecha.month) - 1,
+      Number(partesFecha.day),
+      5,
+    ),
+  );
+  return { inicio, fin: new Date(inicio.getTime() + 24 * 60 * 60 * 1000) };
+}
+
 @Injectable()
 export class PedidosService {
   constructor(
@@ -61,17 +125,67 @@ export class PedidosService {
     private readonly pedidosGateway: PedidosGateway,
     private readonly preciosService: PreciosService,
   ) {}
-  async obtenerTodos() {
-    const ultimoCambioEstado = this.database.db
-      .select({
-        pedidoId: historialPedidos.pedidoId,
-        fechaUltimoCambioEstado: max(historialPedidos.createdAt).as(
-          'fechaUltimoCambioEstado',
-        ),
-      })
-      .from(historialPedidos)
-      .groupBy(historialPedidos.pedidoId)
-      .as('ultimoCambioEstado');
+
+  async obtenerPagina(filtros: FiltrosPaginaPedidos, usuario: UsuarioPedido) {
+    const condiciones = [
+      this.condicionEstado(filtros.estado),
+      this.condicionServicio(filtros.servicio),
+      this.condicionArea(usuario),
+    ].filter((condicion): condicion is SQL => condicion !== undefined);
+    const busqueda = normalizarTexto(filtros.busqueda.trim());
+
+    if (busqueda) {
+      let nombreNormalizado: SQL = sql`lower(${clientes.nombre})`;
+      const equivalencias = [
+        ['á', 'a'],
+        ['é', 'e'],
+        ['í', 'i'],
+        ['ó', 'o'],
+        ['ú', 'u'],
+        ['ü', 'u'],
+        ['ñ', 'n'],
+        ['Á', 'a'],
+        ['É', 'e'],
+        ['Í', 'i'],
+        ['Ó', 'o'],
+        ['Ú', 'u'],
+        ['Ü', 'u'],
+        ['Ñ', 'n'],
+      ] as const;
+      for (const [caracter, reemplazo] of equivalencias) {
+        nombreNormalizado = sql`replace(${nombreNormalizado}, ${caracter}, ${reemplazo})`;
+      }
+      const patronBusqueda = `%${busqueda
+        .replace(/!/g, '!!')
+        .replace(/%/g, '!%')
+        .replace(/_/g, '!_')}%`;
+      condiciones.push(
+        sql`${nombreNormalizado} LIKE ${patronBusqueda} ESCAPE '!'`,
+      );
+    }
+
+    const cursor = filtros.cursor
+      ? this.decodificarCursor(filtros.cursor)
+      : null;
+    if (cursor) {
+      const fechaCursor = new Date(cursor.createdAt);
+      condiciones.push(
+        or(
+          lt(pedidos.createdAt, fechaCursor),
+          and(
+            eq(pedidos.createdAt, fechaCursor),
+            or(
+              lt(pedidos.prioridad, cursor.prioridad),
+              and(
+                eq(pedidos.prioridad, cursor.prioridad),
+                lt(pedidos.id, cursor.id),
+              ),
+            ),
+          ),
+        )!,
+      );
+    }
+
     const resultado = await this.database.db
       .select({
         id: pedidos.id,
@@ -100,30 +214,201 @@ export class PedidosService {
         fechaEntrega: pedidos.fechaEntrega,
         createdAt: pedidos.createdAt,
         updatedAt: pedidos.updatedAt,
-        fechaUltimoCambioEstado: ultimoCambioEstado.fechaUltimoCambioEstado,
       })
       .from(pedidos)
       .leftJoin(clientes, eq(pedidos.clienteId, clientes.id))
-      .leftJoin(ultimoCambioEstado, eq(pedidos.id, ultimoCambioEstado.pedidoId))
+      .where(and(...condiciones))
+      .orderBy(
+        desc(pedidos.createdAt),
+        desc(pedidos.prioridad),
+        desc(pedidos.id),
+      )
+      .limit(filtros.limite + 1);
+
+    const hayMas = resultado.length > filtros.limite;
+    const pedidosPagina = resultado.slice(0, filtros.limite);
+    const ids = pedidosPagina.map((pedido) => pedido.id);
+    const [fechasUltimoCambio, metodosPago] =
+      ids.length > 0
+        ? await Promise.all([
+            this.database.db
+              .select({
+                pedidoId: historialPedidos.pedidoId,
+                fechaUltimoCambioEstado: max(historialPedidos.createdAt),
+              })
+              .from(historialPedidos)
+              .where(inArray(historialPedidos.pedidoId, ids))
+              .groupBy(historialPedidos.pedidoId)
+              .all(),
+            this.obtenerMetodosPagoPorPedido(ids),
+          ])
+        : [[], new Map<number, string[]>()];
+    const fechasPorPedido = new Map(
+      fechasUltimoCambio.map((registro) => [
+        registro.pedidoId,
+        registro.fechaUltimoCambioEstado,
+      ]),
+    );
+    const ultimoPedido = pedidosPagina.at(-1);
+
+    return {
+      items: pedidosPagina.map((pedido) =>
+        this.formatearPedido(
+          {
+            ...pedido,
+            fechaUltimoCambioEstado: fechasPorPedido.get(pedido.id) ?? null,
+          },
+          metodosPago.get(pedido.id) ?? [],
+        ),
+      ),
+      nextCursor:
+        hayMas && ultimoPedido ? this.codificarCursor(ultimoPedido) : null,
+    };
+  }
+
+  async obtenerEstadisticasHoy(usuario: UsuarioPedido) {
+    const { inicio, fin } = obtenerIntervaloHoyGuayaquil();
+    const condiciones = [
+      gte(pedidos.updatedAt, inicio),
+      lt(pedidos.updatedAt, fin),
+      this.condicionArea(usuario),
+    ].filter((condicion): condicion is SQL => condicion !== undefined);
+    const conteos = await this.database.db
+      .select({
+        estado: pedidos.estado,
+        cantidad: sql<number>`count(*)`,
+      })
+      .from(pedidos)
+      .where(and(...condiciones))
+      .groupBy(pedidos.estado);
+
+    const resultado = {
+      REVISION: 0,
+      IMPRIMIENDO: 0,
+      LISTO: 0,
+      ENTREGADO: 0,
+    };
+    for (const conteo of conteos) {
+      if (conteo.estado in resultado) {
+        resultado[conteo.estado as keyof typeof resultado] = conteo.cantidad;
+      }
+    }
+    return resultado;
+  }
+
+  async obtenerPedidosPendientesNotaVenta(usuario: UsuarioPedido) {
+    const condiciones = [
+      eq(pedidos.estadoPago, 'NO_PAGADO'),
+      inArray(pedidos.estado, [...ESTADOS_NOTA_VENTA]),
+      this.condicionArea(usuario),
+    ].filter((condicion): condicion is SQL => condicion !== undefined);
+    const resultado = await this.database.db
+      .select({
+        id: pedidos.id,
+        clienteId: clientes.id,
+        clienteNombre: clientes.nombre,
+        clienteTelefono: clientes.telefono,
+        clienteTarifaEspecial: clientes.tarifaEspecial,
+        estado: pedidos.estado,
+        estadoPago: pedidos.estadoPago,
+        prioridad: pedidos.prioridad,
+        servicio: pedidos.servicio,
+        aplicaPromocion: pedidos.aplicaPromocion,
+        ancho: pedidos.ancho,
+        largo: pedidos.largo,
+        precioCalculado: pedidos.precioCalculado,
+        precioEspecial: pedidos.precioEspecial,
+        aporteDesarrollador: pedidos.aporteDesarrollador,
+        valorCobrar: pedidos.valorCobrar,
+        costoDiseno: pedidos.costoDiseno,
+        precioEspecialUsuarioId: pedidos.precioEspecialUsuarioId,
+        precioEspecialFecha: pedidos.precioEspecialFecha,
+        contraer: pedidos.contraer,
+        velocidad: pedidos.velocidad,
+        obturacion: pedidos.obturacion,
+        observaciones: pedidos.observaciones,
+        fechaEntrega: pedidos.fechaEntrega,
+        createdAt: pedidos.createdAt,
+        updatedAt: pedidos.updatedAt,
+      })
+      .from(pedidos)
+      .leftJoin(clientes, eq(pedidos.clienteId, clientes.id))
+      .where(and(...condiciones))
       .orderBy(desc(pedidos.createdAt), desc(pedidos.id));
-    const metodosPago = await this.obtenerMetodosPagoPorPedido(
-      resultado.map((pedido) => pedido.id),
+
+    return resultado.map((pedido) =>
+      this.formatearPedido({ ...pedido, fechaUltimoCambioEstado: null }, []),
+    );
+  }
+
+  async obtenerTodos(usuario: UsuarioPedido) {
+    const condicionArea = this.condicionArea(usuario);
+    const resultado = await this.database.db
+      .select({
+        id: pedidos.id,
+        clienteId: clientes.id,
+        clienteNombre: clientes.nombre,
+        clienteTelefono: clientes.telefono,
+        clienteTarifaEspecial: clientes.tarifaEspecial,
+        estado: pedidos.estado,
+        estadoPago: pedidos.estadoPago,
+        prioridad: pedidos.prioridad,
+        servicio: pedidos.servicio,
+        aplicaPromocion: pedidos.aplicaPromocion,
+        ancho: pedidos.ancho,
+        largo: pedidos.largo,
+        precioCalculado: pedidos.precioCalculado,
+        precioEspecial: pedidos.precioEspecial,
+        aporteDesarrollador: pedidos.aporteDesarrollador,
+        valorCobrar: pedidos.valorCobrar,
+        costoDiseno: pedidos.costoDiseno,
+        precioEspecialUsuarioId: pedidos.precioEspecialUsuarioId,
+        precioEspecialFecha: pedidos.precioEspecialFecha,
+        contraer: pedidos.contraer,
+        velocidad: pedidos.velocidad,
+        obturacion: pedidos.obturacion,
+        observaciones: pedidos.observaciones,
+        fechaEntrega: pedidos.fechaEntrega,
+        createdAt: pedidos.createdAt,
+        updatedAt: pedidos.updatedAt,
+      })
+      .from(pedidos)
+      .leftJoin(clientes, eq(pedidos.clienteId, clientes.id))
+      .where(condicionArea)
+      .orderBy(desc(pedidos.createdAt), desc(pedidos.id));
+    const ids = resultado.map((pedido) => pedido.id);
+    const [fechasUltimoCambio, metodosPago] =
+      ids.length > 0
+        ? await Promise.all([
+            this.database.db
+              .select({
+                pedidoId: historialPedidos.pedidoId,
+                fechaUltimoCambioEstado: max(historialPedidos.createdAt),
+              })
+              .from(historialPedidos)
+              .where(inArray(historialPedidos.pedidoId, ids))
+              .groupBy(historialPedidos.pedidoId)
+              .all(),
+            this.obtenerMetodosPagoPorPedido(ids),
+          ])
+        : [[], new Map<number, string[]>()];
+    const fechasPorPedido = new Map(
+      fechasUltimoCambio.map((registro) => [
+        registro.pedidoId,
+        registro.fechaUltimoCambioEstado,
+      ]),
     );
     return resultado.map((pedido) =>
-      this.formatearPedido(pedido, metodosPago.get(pedido.id) ?? []),
+      this.formatearPedido(
+        {
+          ...pedido,
+          fechaUltimoCambioEstado: fechasPorPedido.get(pedido.id) ?? null,
+        },
+        metodosPago.get(pedido.id) ?? [],
+      ),
     );
   }
   async buscarPorId(id: number) {
-    const ultimoCambioEstado = this.database.db
-      .select({
-        pedidoId: historialPedidos.pedidoId,
-        fechaUltimoCambioEstado: max(historialPedidos.createdAt).as(
-          'fechaUltimoCambioEstado',
-        ),
-      })
-      .from(historialPedidos)
-      .groupBy(historialPedidos.pedidoId)
-      .as('ultimoCambioEstado');
     const resultado = await this.database.db
       .select({
         id: pedidos.id,
@@ -152,19 +437,27 @@ export class PedidosService {
         fechaEntrega: pedidos.fechaEntrega,
         createdAt: pedidos.createdAt,
         updatedAt: pedidos.updatedAt,
-        fechaUltimoCambioEstado: ultimoCambioEstado.fechaUltimoCambioEstado,
       })
       .from(pedidos)
       .leftJoin(clientes, eq(pedidos.clienteId, clientes.id))
-      .leftJoin(ultimoCambioEstado, eq(pedidos.id, ultimoCambioEstado.pedidoId))
       .where(eq(pedidos.id, id))
       .limit(1);
-    const pedido = resultado[0];
+    const [pedido] = resultado;
     if (!pedido) {
       return null;
     }
-    const metodosPago = await this.obtenerMetodosPagoPorPedido([pedido.id]);
-    return this.formatearPedido(pedido, metodosPago.get(pedido.id) ?? []);
+    const [fechaUltimoCambio, metodosPago] = await Promise.all([
+      this.database.db
+        .select({ fecha: max(historialPedidos.createdAt) })
+        .from(historialPedidos)
+        .where(eq(historialPedidos.pedidoId, pedido.id))
+        .get(),
+      this.obtenerMetodosPagoPorPedido([pedido.id]),
+    ]);
+    return this.formatearPedido(
+      { ...pedido, fechaUltimoCambioEstado: fechaUltimoCambio?.fecha ?? null },
+      metodosPago.get(pedido.id) ?? [],
+    );
   }
   async crear(datos: CrearPedidoDto) {
     const precioCalculado = await this.calcularPrecioSiCorresponde(
@@ -313,6 +606,7 @@ export class PedidosService {
       .where(eq(pedidos.id, id));
     const pedidoActualizado = await this.buscarPorId(id);
     this.pedidosGateway.emitirPedidoActualizado(pedidoActualizado);
+    this.pedidosGateway.emitirFinanzasActualizadas();
     return pedidoActualizado;
   }
   async cambiarEstado(
@@ -349,6 +643,7 @@ export class PedidosService {
     });
     const pedidoActualizado = await this.buscarPorId(id);
     this.pedidosGateway.emitirPedidoActualizado(pedidoActualizado);
+    this.pedidosGateway.emitirFinanzasActualizadas();
     return pedidoActualizado;
   }
   async cambiarPrecioEspecial(
@@ -396,6 +691,7 @@ export class PedidosService {
       .where(eq(pedidos.id, id));
     const pedidoActualizado = await this.buscarPorId(id);
     this.pedidosGateway.emitirPedidoActualizado(pedidoActualizado);
+    this.pedidosGateway.emitirFinanzasActualizadas();
     return pedidoActualizado;
   }
   async obtenerHistorial(id: number) {
@@ -445,6 +741,7 @@ export class PedidosService {
       throw new NotFoundException('Pedido no encontrado');
     }
     this.pedidosGateway.emitirPedidoActualizado({ id, eliminado: true });
+    this.pedidosGateway.emitirFinanzasActualizadas();
     return resultado[0];
   }
   private async obtenerMetodosPagoPorPedido(pedidoIds: number[]) {
@@ -473,6 +770,79 @@ export class PedidosService {
           : [],
       ]),
     );
+  }
+
+  private condicionEstado(estado: FiltrosPaginaPedidos['estado']): SQL {
+    if (estado === 'TODOS') {
+      return inArray(pedidos.estado, [...ESTADOS_LISTA]);
+    }
+    if (estado === 'ENTREGADO') {
+      const { inicio, fin } = obtenerIntervaloHoyGuayaquil();
+      return and(
+        eq(pedidos.estado, estado),
+        gte(pedidos.updatedAt, inicio),
+        lt(pedidos.updatedAt, fin),
+      )!;
+    }
+    return eq(pedidos.estado, estado);
+  }
+
+  private condicionServicio(
+    servicio: FiltrosPaginaPedidos['servicio'],
+  ): SQL | undefined {
+    if (servicio === 'UV') return eq(pedidos.servicio, 'UV');
+    if (servicio === 'TEXTIL_31') {
+      return and(eq(pedidos.servicio, 'TEXTIL'), eq(pedidos.ancho, 31))!;
+    }
+    if (servicio === 'TEXTIL_58') {
+      return and(eq(pedidos.servicio, 'TEXTIL'), eq(pedidos.ancho, 58))!;
+    }
+    return undefined;
+  }
+
+  private condicionArea(usuario: UsuarioPedido): SQL | undefined {
+    if (usuario.rol !== 'EMPLEADO') return undefined;
+    if (usuario.area === 'UV') return eq(pedidos.servicio, 'UV');
+    if (usuario.area === 'TEXTIL31') {
+      return and(eq(pedidos.servicio, 'TEXTIL'), eq(pedidos.ancho, 31))!;
+    }
+    if (usuario.area === 'TEXTIL58') {
+      return and(eq(pedidos.servicio, 'TEXTIL'), eq(pedidos.ancho, 58))!;
+    }
+    return sql`0 = 1`;
+  }
+
+  private codificarCursor(pedido: {
+    createdAt: Date;
+    prioridad: number;
+    id: number;
+  }) {
+    const cursor: CursorPedidos = {
+      createdAt: pedido.createdAt.toISOString(),
+      prioridad: pedido.prioridad,
+      id: pedido.id,
+    };
+    return Buffer.from(JSON.stringify(cursor)).toString('base64url');
+  }
+
+  private decodificarCursor(valor: string): CursorPedidos {
+    try {
+      const cursor = JSON.parse(
+        Buffer.from(valor, 'base64url').toString('utf8'),
+      ) as Partial<CursorPedidos>;
+      if (
+        typeof cursor.createdAt !== 'string' ||
+        !Number.isFinite(Date.parse(cursor.createdAt)) ||
+        !Number.isSafeInteger(cursor.prioridad) ||
+        !Number.isSafeInteger(cursor.id) ||
+        cursor.id! <= 0
+      ) {
+        throw new Error('Cursor inválido');
+      }
+      return cursor as CursorPedidos;
+    } catch {
+      throw new BadRequestException('El cursor de pedidos no es válido.');
+    }
   }
 
   private formatearPedido(pedido: PedidoConsulta, metodosPago: string[] = []) {

@@ -10,6 +10,7 @@ describe('PedidosGateway transferencias', () => {
   let obtenerSockets: jest.Mock;
   let emitirA: jest.Mock;
   let emitirEventoSala: jest.Mock;
+  let emitirEventoGlobal: jest.Mock;
   type SocketTest = Parameters<PedidosGateway['invitarTransferencia']>[1];
 
   function crearSocket(id: string, usuario?: object) {
@@ -30,6 +31,7 @@ describe('PedidosGateway transferencias', () => {
     obtenerSockets = jest.fn().mockResolvedValue([]);
     emitirEventoSala = jest.fn();
     emitirA = jest.fn().mockReturnValue({ emit: emitirEventoSala });
+    emitirEventoGlobal = jest.fn();
 
     const jwtService = {
       verifyAsync: jest.fn(),
@@ -38,8 +40,22 @@ describe('PedidosGateway transferencias', () => {
     gateway.server = {
       fetchSockets: obtenerSockets,
       to: emitirA,
-      emit: jest.fn(),
+      emit: emitirEventoGlobal,
     } as unknown as typeof gateway.server;
+  });
+
+  it('notifica inventario sin emitir cambios financieros', () => {
+    gateway.emitirInventarioActualizado();
+
+    expect(emitirEventoGlobal).toHaveBeenCalledTimes(1);
+    expect(emitirEventoGlobal).toHaveBeenCalledWith('inventarioActualizado');
+  });
+
+  it('notifica los cambios de clientes con un evento separado', () => {
+    gateway.emitirClientesActualizados();
+
+    expect(emitirEventoGlobal).toHaveBeenCalledTimes(1);
+    expect(emitirEventoGlobal).toHaveBeenCalledWith('clientesActualizados');
   });
 
   it('invita al área correcta y admite archivos mayores a 100 MB', async () => {
@@ -209,9 +225,7 @@ describe('PedidosGateway transferencias', () => {
 
       expect(resultado).toMatchObject({
         ok: true,
-        destinatarios: [
-          { socketId: `empleado-${area}`, username: 'destino' },
-        ],
+        destinatarios: [{ socketId: `empleado-${area}`, username: 'destino' }],
       });
       expect(empleadoDestino.emitir).toHaveBeenCalledWith(
         'transferencia:solicitud',
