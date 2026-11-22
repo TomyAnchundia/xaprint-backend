@@ -298,7 +298,7 @@ export class PedidosService {
 
   async obtenerPedidosPendientesNotaVenta(usuario: UsuarioPedido) {
     const condiciones = [
-      eq(pedidos.estadoPago, 'NO_PAGADO'),
+      inArray(pedidos.estadoPago, ['NO_PAGADO', 'PARCIALMENTE_PAGADO']),
       inArray(pedidos.estado, [...ESTADOS_NOTA_VENTA]),
       this.condicionArea(usuario),
     ].filter((condicion): condicion is SQL => condicion !== undefined);
@@ -336,9 +336,29 @@ export class PedidosService {
       .where(and(...condiciones))
       .orderBy(desc(pedidos.createdAt), desc(pedidos.id));
 
-    return resultado.map((pedido) =>
-      this.formatearPedido({ ...pedido, fechaUltimoCambioEstado: null }, []),
+    const abonos = resultado.length
+      ? await this.database.db
+          .select({
+            pedidoId: pagosPedidos.pedidoId,
+            montoAbonado: sql<number>`COALESCE(SUM(${pagosPedidos.monto}), 0)`,
+          })
+          .from(pagosPedidos)
+          .where(
+            inArray(
+              pagosPedidos.pedidoId,
+              resultado.map((pedido) => pedido.id),
+            ),
+          )
+          .groupBy(pagosPedidos.pedidoId)
+      : [];
+    const abonosPorPedido = new Map(
+      abonos.map((abono) => [abono.pedidoId, Number(abono.montoAbonado)]),
     );
+
+    return resultado.map((pedido) => ({
+      ...this.formatearPedido({ ...pedido, fechaUltimoCambioEstado: null }, []),
+      montoAbonado: Number((abonosPorPedido.get(pedido.id) ?? 0).toFixed(2)),
+    }));
   }
 
   async obtenerTodos(usuario: UsuarioPedido) {
@@ -743,7 +763,11 @@ export class PedidosService {
     if (!resultado[0]) {
       throw new NotFoundException('Pedido no encontrado');
     }
-    this.pedidosGateway.emitirPedidoActualizado({ id, eliminado: true });
+    this.pedidosGateway.emitirPedidoActualizado({
+      id,
+      eliminado: true,
+      clienteId: resultado[0].clienteId,
+    });
     this.pedidosGateway.emitirFinanzasActualizadas();
     return resultado[0];
   }

@@ -48,6 +48,26 @@ describe('NotasVentaService', () => {
       'utf8',
     );
     await client.executeMultiple(migration);
+    await client.executeMultiple(`
+      CREATE TABLE pagos (
+        id integer PRIMARY KEY AUTOINCREMENT,
+        cliente_id integer NOT NULL,
+        monto real NOT NULL,
+        metodo_pago text NOT NULL,
+        usuario_id integer NOT NULL,
+        created_at integer NOT NULL
+      );
+      CREATE TABLE pagos_pedidos (
+        id integer PRIMARY KEY AUTOINCREMENT,
+        pago_id integer NOT NULL,
+        pedido_id integer NOT NULL,
+        monto real NOT NULL
+      );
+      INSERT INTO pagos (cliente_id, monto, metodo_pago, usuario_id, created_at)
+      VALUES (1, 1.5, 'Efectivo', 1, 0);
+      INSERT INTO pagos_pedidos (pago_id, pedido_id, monto)
+      VALUES (1, 7, 1.5);
+    `);
     service = new NotasVentaService({
       db: drizzle({ client }),
     } as unknown as DatabaseService);
@@ -117,23 +137,31 @@ describe('NotasVentaService', () => {
     expect(Number(notas.rows[0]?.cantidad)).toBe(2);
   });
 
-  it('only emits unpaid notes for the allowed production states', async () => {
-    await expect(
-      service.emitirNoPagados([7], '35fef671-8216-4bdb-93da-1d3e2bab0488'),
-    ).rejects.toThrow('Solo se pueden incluir pedidos no pagados');
+  it('issues notes for pending and partially paid orders only in allowed states', async () => {
     await expect(
       service.emitirNoPagados([8], '35fef671-8216-4bdb-93da-1d3e2bab0489'),
-    ).rejects.toThrow('Solo se pueden incluir pedidos no pagados');
+    ).rejects.toThrow('Solo se pueden incluir pedidos con saldo pendiente');
     await expect(
       service.emitirNoPagados([9], '35fef671-8216-4bdb-93da-1d3e2bab0490'),
-    ).rejects.toThrow('Solo se pueden incluir pedidos no pagados');
+    ).rejects.toThrow('Solo se pueden incluir pedidos con saldo pendiente');
 
     const nota = await service.emitirNoPagados(
-      [1, 2, 5, 6],
+      [1, 2, 5, 6, 7],
       '35fef671-8216-4bdb-93da-1d3e2bab0491',
     );
 
-    expect(nota.pedidos.map((pedido) => pedido.pedidoId)).toEqual([1, 2, 5, 6]);
+    expect(nota).toMatchObject({
+      totalPedidos: 32.75,
+      totalAbonado: 1.5,
+      total: 31.25,
+      pedidos: [
+        { pedidoId: 1, valor: 10.25, abonado: 0, porCobrar: 10.25 },
+        { pedidoId: 2, valor: 5.5, abonado: 0, porCobrar: 5.5 },
+        { pedidoId: 5, valor: 7, abonado: 0, porCobrar: 7 },
+        { pedidoId: 6, valor: 6, abonado: 0, porCobrar: 6 },
+        { pedidoId: 7, valor: 4, abonado: 1.5, porCobrar: 2.5 },
+      ],
+    });
   });
 
   it('lists persisted notes without creating new serials', async () => {
@@ -153,7 +181,7 @@ describe('NotasVentaService', () => {
     expect(pagina.notas[0]).toMatchObject({
       numero: '000003',
       cliente: { nombre: 'Tomy Anchundia' },
-      total: 28.75,
+      total: 31.25,
     });
     expect(pagina.notas[0]).not.toHaveProperty('pedidos');
     expect(detalle).toMatchObject({
@@ -164,8 +192,11 @@ describe('NotasVentaService', () => {
         { pedidoId: 2, valor: 5.5 },
         { pedidoId: 5, valor: 7 },
         { pedidoId: 6, valor: 6 },
+        { pedidoId: 7, valor: 4, abonado: 1.5, porCobrar: 2.5 },
       ],
-      total: 28.75,
+      total: 31.25,
+      totalPedidos: 32.75,
+      totalAbonado: 1.5,
     });
 
     const siguiente = await service.emitir(
@@ -194,7 +225,11 @@ describe('NotasVentaService', () => {
 
     const notasDeTomy = await service.obtenerPagina(undefined, 'Tomy');
     expect(notasDeTomy.notas).toHaveLength(10);
-    expect(notasDeTomy.notas.every((nota) => nota.cliente.nombre === 'Tomy Anchundia')).toBe(true);
+    expect(
+      notasDeTomy.notas.every(
+        (nota) => nota.cliente.nombre === 'Tomy Anchundia',
+      ),
+    ).toBe(true);
 
     const notasDeOtroCliente = await service.obtenerPagina(
       undefined,

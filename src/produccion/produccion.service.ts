@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, gte, lt, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '../database/database.service';
 import { historialPedidos, pedidos } from '../database/schema';
@@ -31,7 +31,26 @@ export class ProduccionService {
       })
       .from(historialPedidos)
       .innerJoin(pedidos, eq(historialPedidos.pedidoId, pedidos.id))
-      .where(eq(historialPedidos.estadoNuevo, 'LISTO'))
+      .where(
+        and(
+          eq(historialPedidos.estadoNuevo, 'LISTO'),
+          gte(historialPedidos.createdAt, inicio),
+          lt(historialPedidos.createdAt, fin),
+          sql`NOT EXISTS (
+            SELECT 1
+            FROM historial_pedidos AS anterior
+            WHERE anterior.pedido_id = ${historialPedidos.pedidoId}
+              AND anterior.estado_nuevo = 'LISTO'
+              AND (
+                anterior.created_at < ${historialPedidos.createdAt}
+                OR (
+                  anterior.created_at = ${historialPedidos.createdAt}
+                  AND anterior.id < ${historialPedidos.id}
+                )
+              )
+          )`,
+        ),
+      )
       .orderBy(asc(historialPedidos.createdAt), asc(historialPedidos.id));
 
     const textil58 = this.crearResumen();

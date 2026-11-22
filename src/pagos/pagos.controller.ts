@@ -114,7 +114,10 @@ export class PagosController {
       pedidoId,
       dto?.metodoPago,
     );
-    await this.emitirPedidosActualizados([pedidoId]);
+    await this.emitirPedidosActualizados(
+      [pedidoId],
+      new Map([[pedidoId, resultado.montoAbonado]]),
+    );
     this.pedidosGateway.emitirFinanzasActualizadas();
     return resultado;
   }
@@ -130,7 +133,10 @@ export class PagosController {
       req.user.id,
       pedidoId,
     );
-    await this.emitirPedidosActualizados([pedidoId]);
+    await this.emitirPedidosActualizados(
+      [pedidoId],
+      new Map([[pedidoId, resultado.montoAbonado]]),
+    );
     this.pedidosGateway.emitirFinanzasActualizadas();
     return resultado;
   }
@@ -143,18 +149,34 @@ export class PagosController {
     @Request() req: RequestConUsuario,
   ) {
     const resultado = await this.pagosService.registrarPago(req.user.id, dto);
-    await this.emitirPedidosActualizados(resultado.pedidoIds);
+    await this.emitirPedidosActualizados(
+      resultado.pedidoIds,
+      new Map(
+        resultado.abonosPorPedido.map(({ pedidoId, montoAbonado }) => [
+          pedidoId,
+          montoAbonado,
+        ]),
+      ),
+    );
     this.pedidosGateway.emitirFinanzasActualizadas();
     return resultado;
   }
 
-  private async emitirPedidosActualizados(pedidoIds: number[]) {
+  private async emitirPedidosActualizados(
+    pedidoIds: number[],
+    abonosPorPedido: ReadonlyMap<number, number>,
+  ) {
     const pedidosActualizados = await Promise.all(
       pedidoIds.map((pedidoId) => this.pedidosService.buscarPorId(pedidoId)),
     );
 
     pedidosActualizados.forEach((pedido) => {
-      if (pedido) this.pedidosGateway.emitirPedidoActualizado(pedido);
+      if (pedido) {
+        this.pedidosGateway.emitirPedidoActualizado({
+          ...pedido,
+          montoAbonado: abonosPorPedido.get(pedido.id) ?? 0,
+        });
+      }
     });
   }
 }

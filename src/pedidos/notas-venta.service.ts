@@ -4,10 +4,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, like, lt, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, like, lt, sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '../database/database.service';
-import { clientes, notasVenta, pedidos } from '../database/schema';
+import {
+  clientes,
+  notasVenta,
+  pagosPedidos,
+  pedidos,
+} from '../database/schema';
 
 const ESTADOS_PEDIDO_NOTA_NO_PAGADA = new Set([
   'REVISION',
@@ -23,6 +28,8 @@ export interface NotaVentaDetalle {
   ancho: number;
   largo: number | null;
   valor: number;
+  abonado: number;
+  porCobrar: number;
 }
 
 export interface NotaVentaRespuesta {
@@ -34,6 +41,8 @@ export interface NotaVentaRespuesta {
   };
   pedidos: NotaVentaDetalle[];
   total: number;
+  totalPedidos: number;
+  totalAbonado: number;
 }
 
 export interface NotaVentaResumen {
@@ -206,6 +215,19 @@ export class NotasVentaService {
       const registrosPorId = new Map(
         registros.map((registro) => [registro.pedidoId, registro]),
       );
+      const abonos = validarPedidosNoPagados
+        ? await tx
+            .select({
+              pedidoId: pagosPedidos.pedidoId,
+              monto: sql<number>`COALESCE(SUM(${pagosPedidos.monto}), 0)`,
+            })
+            .from(pagosPedidos)
+            .where(inArray(pagosPedidos.pedidoId, pedidoIds))
+            .groupBy(pagosPedidos.pedidoId)
+        : [];
+      const abonosPorPedido = new Map(
+        abonos.map((abono) => [abono.pedidoId, Number(abono.monto)]),
+      );
       const ordenados = pedidoIds.map((id) => {
         const registro = registrosPorId.get(id);
         if (!registro) {
@@ -235,12 +257,13 @@ export class NotasVentaService {
         validarPedidosNoPagados &&
         ordenados.some(
           (registro) =>
-            registro.estadoPago !== 'NO_PAGADO' ||
-            !ESTADOS_PEDIDO_NOTA_NO_PAGADA.has(registro.estado),
+            !['NO_PAGADO', 'PARCIALMENTE_PAGADO'].includes(
+              registro.estadoPago,
+            ) || !ESTADOS_PEDIDO_NOTA_NO_PAGADA.has(registro.estado),
         )
       ) {
         throw new BadRequestException(
-          'Solo se pueden incluir pedidos no pagados en revisión, imprimiendo, listos o entregados.',
+          'Solo se pueden incluir pedidos con saldo pendiente en revisión, imprimiendo, listos o entregados.',
         );
       }
 
@@ -259,6 +282,16 @@ export class NotasVentaService {
             `El pedido #${registro.pedidoId} tiene un servicio no válido.`,
           );
         }
+        const abonoRegistrado = Number(
+          (abonosPorPedido.get(registro.pedidoId) ?? 0).toFixed(2),
+        );
+        const abonado = validarPedidosNoPagados ? abonoRegistrado : 0;
+        const porCobrar = Number(
+          (validarPedidosNoPagados
+            ? Math.max(valor - abonoRegistrado, 0)
+            : valor
+          ).toFixed(2),
+        );
 
         return {
           pedidoId: registro.pedidoId,
@@ -266,11 +299,23 @@ export class NotasVentaService {
           ancho: registro.ancho,
           largo: registro.largo,
           valor,
+          abonado,
+          porCobrar,
         };
       });
-      const total =
+      const totalPedidos =
         detalle.reduce((suma, item) => suma + Math.round(item.valor * 100), 0) /
         100;
+      const totalAbonado =
+        detalle.reduce(
+          (suma, item) => suma + Math.round(item.abonado * 100),
+          0,
+        ) / 100;
+      const total =
+        detalle.reduce(
+          (suma, item) => suma + Math.round(item.porCobrar * 100),
+          0,
+        ) / 100;
 
       const insertados = await tx
         .insert(notasVenta)
@@ -315,7 +360,18 @@ export class NotasVentaService {
   private formatearNota(
     nota: typeof notasVenta.$inferSelect,
   ): NotaVentaRespuesta {
-    const detalle = JSON.parse(nota.pedidosJson) as NotaVentaDetalle[];
+    const detalleGuardado = JSON.parse(nota.pedidosJson) as Array<
+      Partial<NotaVentaDetalle> &
+        Pick<
+          NotaVentaDetalle,
+          'pedidoId' | 'servicio' | 'ancho' | 'largo' | 'valor'
+        >
+    >;
+    const detalle: NotaVentaDetalle[] = detalleGuardado.map((item) => ({
+      ...item,
+      abonado: item.abonado ?? 0,
+      porCobrar: item.porCobrar ?? item.valor,
+    }));
     return {
       numero: String(nota.id).padStart(6, '0'),
       fecha: nota.createdAt,
@@ -325,6 +381,12 @@ export class NotasVentaService {
       },
       pedidos: detalle,
       total: nota.total,
+      totalPedidos: Number(
+        detalle.reduce((suma, item) => suma + item.valor, 0).toFixed(2),
+      ),
+      totalAbonado: Number(
+        detalle.reduce((suma, item) => suma + item.abonado, 0).toFixed(2),
+      ),
     };
   }
 }

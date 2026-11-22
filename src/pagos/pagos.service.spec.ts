@@ -84,6 +84,7 @@ describe('PagosService', () => {
       pagoId: 91,
       pedidoId: 12,
       monto: 25,
+      montoAbonado: 25,
       estadoPago: 'PAGADO',
     });
     expect(tx.insert).toHaveBeenCalledTimes(3);

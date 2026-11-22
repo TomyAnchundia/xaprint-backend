@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
-import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '../database/database.service';
 
@@ -226,6 +226,7 @@ export class PagosService {
         pagoId: pago.id,
         pedidoId,
         monto: pendiente,
+        montoAbonado: Number((pagado + pendiente).toFixed(2)),
         estadoPago: 'PAGADO',
       };
     });
@@ -330,6 +331,7 @@ export class PagosService {
         pedidoId,
         pagoRevertido: ultimoPago.pagoId,
         monto: Number(ultimoPago.montoAplicado.toFixed(2)),
+        montoAbonado: Number(pagadoActual.toFixed(2)),
         estadoPago: estadoPagoNuevo,
       };
     });
@@ -500,42 +502,52 @@ export class PagosService {
     const entregas = await this.database.db
       .select({
         pedidoId: historialPedidos.pedidoId,
-        fecha: sql<
-          number | null
-        >`MAX(CASE WHEN ${historialPedidos.estadoNuevo} = 'ENTREGADO' THEN ${historialPedidos.createdAt} END)`,
       })
       .from(historialPedidos)
-      .groupBy(historialPedidos.pedidoId);
-
-    const fechasEntrega = new Map(
-      entregas.map((entrega) => [entrega.pedidoId, entrega.fecha]),
-    );
-    const pedidosEntregados = await this.database.db
-      .select({
-        id: pedidos.id,
-        total: pedidos.valorCobrar,
-        pagado: sql<number>`COALESCE(SUM(${pagosPedidos.monto}), 0)`,
-      })
-      .from(pedidos)
-      .leftJoin(pagosPedidos, eq(pedidos.id, pagosPedidos.pedidoId))
-      .where(eq(pedidos.estado, 'ENTREGADO'))
-      .groupBy(pedidos.id, pedidos.valorCobrar);
-
-    const inicioSegundos = inicio.getTime() / 1000;
-    const finSegundos = fin.getTime() / 1000;
-    const saldos = pedidosEntregados
-      .filter((pedido) => {
-        const fechaEntrega = fechasEntrega.get(pedido.id);
-        return (
-          fechaEntrega !== null &&
-          fechaEntrega !== undefined &&
-          fechaEntrega >= inicioSegundos &&
-          fechaEntrega < finSegundos
-        );
-      })
-      .map((pedido) =>
-        Math.max((pedido.total ?? 0) - Number(pedido.pagado ?? 0), 0),
+      .where(
+        and(
+          eq(historialPedidos.estadoNuevo, 'ENTREGADO'),
+          gte(historialPedidos.createdAt, inicio),
+          lt(historialPedidos.createdAt, fin),
+          sql`NOT EXISTS (
+            SELECT 1
+            FROM historial_pedidos AS posterior
+            WHERE posterior.pedido_id = ${historialPedidos.pedidoId}
+              AND posterior.estado_nuevo = 'ENTREGADO'
+              AND (
+                posterior.created_at > ${historialPedidos.createdAt}
+                OR (
+                  posterior.created_at = ${historialPedidos.createdAt}
+                  AND posterior.id > ${historialPedidos.id}
+                )
+              )
+          )`,
+        ),
       );
+
+    const pedidosEntregados = entregas.length
+      ? await this.database.db
+          .select({
+            id: pedidos.id,
+            total: pedidos.valorCobrar,
+            pagado: sql<number>`COALESCE(SUM(${pagosPedidos.monto}), 0)`,
+          })
+          .from(pedidos)
+          .leftJoin(pagosPedidos, eq(pedidos.id, pagosPedidos.pedidoId))
+          .where(
+            and(
+              eq(pedidos.estado, 'ENTREGADO'),
+              inArray(
+                pedidos.id,
+                entregas.map((entrega) => entrega.pedidoId),
+              ),
+            ),
+          )
+          .groupBy(pedidos.id, pedidos.valorCobrar)
+      : [];
+    const saldos = pedidosEntregados.map((pedido) =>
+      Math.max((pedido.total ?? 0) - Number(pedido.pagado ?? 0), 0),
+    );
 
     return {
       desde,
@@ -830,6 +842,7 @@ export class PagosService {
 
       let restante = monto;
       const pedidoIds: number[] = [];
+      const abonosPorPedido: { pedidoId: number; montoAbonado: number }[] = [];
 
       /*
        * Aplicamos FIFO.
@@ -862,6 +875,10 @@ export class PagosService {
          * este pedido después del abono.
          */
         const nuevoPagado = Number((pedido.pagado + montoAplicar).toFixed(2));
+        abonosPorPedido.push({
+          pedidoId: pedido.id,
+          montoAbonado: nuevoPagado,
+        });
 
         /*
          * Actualizamos estado de pago.
@@ -908,6 +925,7 @@ export class PagosService {
         monto,
         aplicado: Number((monto - restante).toFixed(2)),
         pedidoIds,
+        abonosPorPedido,
       };
     });
 

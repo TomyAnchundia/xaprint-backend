@@ -306,6 +306,7 @@ export const pedidos = sqliteTable(
       table.prioridad,
       table.id,
     ),
+    index('idx_pedidos_cliente_estado').on(table.clienteId, table.estado),
     index('idx_pedidos_updated_at_estado').on(table.updatedAt, table.estado),
     index('idx_pedidos_estado_pago_estado_created').on(
       table.estadoPago,
@@ -348,44 +349,58 @@ export const historialPedidos = sqliteTable(
       table.pedidoId,
       table.createdAt,
     ),
+    index('idx_historial_pedidos_estado_created_pedido_id').on(
+      table.estadoNuevo,
+      table.createdAt,
+      table.pedidoId,
+      table.id,
+    ),
   ],
 );
 
-export const pagos = sqliteTable('pagos', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
+export const pagos = sqliteTable(
+  'pagos',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
 
-  clienteId: integer('cliente_id')
-    .notNull()
-    .references(() => clientes.id),
+    clienteId: integer('cliente_id')
+      .notNull()
+      .references(() => clientes.id),
 
-  monto: real('monto').notNull(),
+    monto: real('monto').notNull(),
 
-  metodoPago: text('metodo_pago').notNull().default('Efectivo'),
+    metodoPago: text('metodo_pago').notNull().default('Efectivo'),
 
-  usuarioId: integer('usuario_id')
-    .notNull()
-    .references(() => usuarios.id),
+    usuarioId: integer('usuario_id')
+      .notNull()
+      .references(() => usuarios.id),
 
-  createdAt: integer('created_at', {
-    mode: 'timestamp',
-  })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+    createdAt: integer('created_at', {
+      mode: 'timestamp',
+    })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index('idx_pagos_created_at').on(table.createdAt)],
+);
 
-export const pagosPedidos = sqliteTable('pagos_pedidos', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
+export const pagosPedidos = sqliteTable(
+  'pagos_pedidos',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
 
-  pagoId: integer('pago_id')
-    .notNull()
-    .references(() => pagos.id),
+    pagoId: integer('pago_id')
+      .notNull()
+      .references(() => pagos.id),
 
-  pedidoId: integer('pedido_id')
-    .notNull()
-    .references(() => pedidos.id),
+    pedidoId: integer('pedido_id')
+      .notNull()
+      .references(() => pedidos.id),
 
-  monto: real('monto').notNull(),
-});
+    monto: real('monto').notNull(),
+  },
+  (table) => [index('idx_pagos_pedidos_pedido_id').on(table.pedidoId)],
+);
 
 export const notasVenta = sqliteTable('notas_venta', {
   id: integer('id').primaryKey({ autoIncrement: true }),
