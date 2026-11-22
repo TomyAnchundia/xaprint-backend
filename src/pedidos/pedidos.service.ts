@@ -614,12 +614,19 @@ export class PedidosService {
     nuevoEstado: EstadoPedido,
     usuarioId: number,
   ) {
-    const pedido = await this.buscarPorId(id);
-    if (!pedido) {
+    const pedidoActual = await this.database.db
+      .select({
+        estado: pedidos.estado,
+      })
+      .from(pedidos)
+      .where(eq(pedidos.id, id))
+      .limit(1)
+      .get();
+    if (!pedidoActual) {
       throw new NotFoundException('Pedido no encontrado');
     }
     this.validarEstado(nuevoEstado);
-    const estadoActual = pedido.estado as EstadoPedido;
+    const estadoActual = pedidoActual.estado as EstadoPedido;
     if (estadoActual === nuevoEstado) {
       throw new BadRequestException(
         `El pedido ya se encuentra en ${nuevoEstado}`,
@@ -695,10 +702,6 @@ export class PedidosService {
     return pedidoActualizado;
   }
   async obtenerHistorial(id: number) {
-    const pedido = await this.buscarPorId(id);
-    if (!pedido) {
-      throw new NotFoundException('Pedido no encontrado');
-    }
     return this.database.db
       .select({
         id: historialPedidos.id,
