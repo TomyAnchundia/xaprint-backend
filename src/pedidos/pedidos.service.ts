@@ -128,6 +128,7 @@ export class PedidosService {
 
   async obtenerPagina(filtros: FiltrosPaginaPedidos, usuario: UsuarioPedido) {
     const condiciones = [
+      eq(pedidos.archivado, false),
       this.condicionEstado(filtros.estado),
       this.condicionServicio(filtros.servicio),
       this.condicionArea(usuario),
@@ -228,7 +229,7 @@ export class PedidosService {
     const hayMas = resultado.length > filtros.limite;
     const pedidosPagina = resultado.slice(0, filtros.limite);
     const ids = pedidosPagina.map((pedido) => pedido.id);
-    const [fechasUltimoCambio, metodosPago] =
+    const [fechasUltimoCambio, metodosPago, abonosPorPedido] =
       ids.length > 0
         ? await Promise.all([
             this.database.db
@@ -241,8 +242,9 @@ export class PedidosService {
               .groupBy(historialPedidos.pedidoId)
               .all(),
             this.obtenerMetodosPagoPorPedido(ids),
+            this.obtenerMontoAbonadoPorPedido(ids),
           ])
-        : [[], new Map<number, string[]>()];
+        : [[], new Map<number, string[]>(), new Map<number, number>()];
     const fechasPorPedido = new Map(
       fechasUltimoCambio.map((registro) => [
         registro.pedidoId,
@@ -252,15 +254,16 @@ export class PedidosService {
     const ultimoPedido = pedidosPagina.at(-1);
 
     return {
-      items: pedidosPagina.map((pedido) =>
-        this.formatearPedido(
+      items: pedidosPagina.map((pedido) => ({
+        ...this.formatearPedido(
           {
             ...pedido,
             fechaUltimoCambioEstado: fechasPorPedido.get(pedido.id) ?? null,
           },
           metodosPago.get(pedido.id) ?? [],
         ),
-      ),
+        montoAbonado: Number((abonosPorPedido.get(pedido.id) ?? 0).toFixed(2)),
+      })),
       nextCursor:
         hayMas && ultimoPedido ? this.codificarCursor(ultimoPedido) : null,
     };
@@ -269,6 +272,7 @@ export class PedidosService {
   async obtenerEstadisticasHoy(usuario: UsuarioPedido) {
     const { inicio, fin } = obtenerIntervaloHoyGuayaquil();
     const condiciones = [
+      eq(pedidos.archivado, false),
       gte(pedidos.updatedAt, inicio),
       lt(pedidos.updatedAt, fin),
       this.condicionArea(usuario),
@@ -298,6 +302,7 @@ export class PedidosService {
 
   async obtenerPedidosPendientesNotaVenta(usuario: UsuarioPedido) {
     const condiciones = [
+      eq(pedidos.archivado, false),
       inArray(pedidos.estadoPago, ['NO_PAGADO', 'PARCIALMENTE_PAGADO']),
       inArray(pedidos.estado, [...ESTADOS_NOTA_VENTA]),
       this.condicionArea(usuario),
@@ -336,23 +341,8 @@ export class PedidosService {
       .where(and(...condiciones))
       .orderBy(desc(pedidos.createdAt), desc(pedidos.id));
 
-    const abonos = resultado.length
-      ? await this.database.db
-          .select({
-            pedidoId: pagosPedidos.pedidoId,
-            montoAbonado: sql<number>`COALESCE(SUM(${pagosPedidos.monto}), 0)`,
-          })
-          .from(pagosPedidos)
-          .where(
-            inArray(
-              pagosPedidos.pedidoId,
-              resultado.map((pedido) => pedido.id),
-            ),
-          )
-          .groupBy(pagosPedidos.pedidoId)
-      : [];
-    const abonosPorPedido = new Map(
-      abonos.map((abono) => [abono.pedidoId, Number(abono.montoAbonado)]),
+    const abonosPorPedido = await this.obtenerMontoAbonadoPorPedido(
+      resultado.map((pedido) => pedido.id),
     );
 
     return resultado.map((pedido) => ({
@@ -363,6 +353,10 @@ export class PedidosService {
 
   async obtenerTodos(usuario: UsuarioPedido) {
     const condicionArea = this.condicionArea(usuario);
+    const condiciones = [
+      eq(pedidos.archivado, false),
+      condicionArea,
+    ].filter((condicion): condicion is SQL => condicion !== undefined);
     const resultado = await this.database.db
       .select({
         id: pedidos.id,
@@ -394,7 +388,7 @@ export class PedidosService {
       })
       .from(pedidos)
       .leftJoin(clientes, eq(pedidos.clienteId, clientes.id))
-      .where(condicionArea)
+      .where(and(...condiciones))
       .orderBy(desc(pedidos.createdAt), desc(pedidos.id));
     const ids = resultado.map((pedido) => pedido.id);
     const [fechasUltimoCambio, metodosPago] =
@@ -795,6 +789,29 @@ export class PedidosService {
                   metodo === 'Efectivo' || metodo === 'Transferencia',
               )
           : [],
+      ]),
+    );
+  }
+
+  private async obtenerMontoAbonadoPorPedido(
+    pedidoIds: number[],
+  ): Promise<Map<number, number>> {
+    if (pedidoIds.length === 0) return new Map();
+
+    const resultados = await this.database.db
+      .select({
+        pedidoId: pagosPedidos.pedidoId,
+        montoAbonado: sql<number>`COALESCE(SUM(${pagosPedidos.monto}), 0)`,
+      })
+      .from(pagosPedidos)
+      .where(inArray(pagosPedidos.pedidoId, pedidoIds))
+      .groupBy(pagosPedidos.pedidoId)
+      .all();
+
+    return new Map(
+      resultados.map(({ pedidoId, montoAbonado }) => [
+        pedidoId,
+        Number(montoAbonado),
       ]),
     );
   }

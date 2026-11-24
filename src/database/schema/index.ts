@@ -238,6 +238,12 @@ export const pedidos = sqliteTable(
     estado: text('estado').notNull().default('REVISION'),
     estadoPago: text('estado_pago').notNull().default('NO_PAGADO'),
 
+    archivado: integer('archivado', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+
+    archivadoAt: integer('archivado_at', { mode: 'timestamp' }),
+
     prioridad: integer('prioridad').notNull().default(0),
 
     servicio: text('servicio').notNull(),
@@ -313,6 +319,12 @@ export const pedidos = sqliteTable(
       table.estado,
       table.createdAt,
       table.id,
+    ),
+    index('idx_pedidos_archivado_estado_pago_updated').on(
+      table.archivado,
+      table.estadoPago,
+      table.estado,
+      table.updatedAt,
     ),
   ],
 );
