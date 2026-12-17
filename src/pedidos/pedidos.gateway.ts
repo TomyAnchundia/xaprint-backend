@@ -116,9 +116,10 @@ export class PedidosGateway {
     }
 
     console.log(`Cliente WebSocket conectado: ${client.id}`);
+    await this.emitirPresenciaEmpleados();
   }
 
-  handleDisconnect(client: SocketTransferencias) {
+  async handleDisconnect(client: SocketTransferencias) {
     for (const [transferenciaId, transferencia] of this.transferencias) {
       if (transferencia.remitenteSocketId === client.id) {
         this.server
@@ -146,6 +147,9 @@ export class PedidosGateway {
     }
 
     console.log(`Cliente WebSocket desconectado: ${client.id}`);
+    if (client.data.usuario?.rol === 'EMPLEADO') {
+      await this.emitirPresenciaEmpleados();
+    }
   }
 
   @SubscribeMessage('ping')
@@ -173,6 +177,31 @@ export class PedidosGateway {
 
   emitirInventarioActualizado() {
     this.server.emit('inventarioActualizado');
+  }
+
+  private async emitirPresenciaEmpleados() {
+    try {
+      const sockets = await this.server.fetchSockets();
+      const areasEnLinea = [
+        ...new Set(
+          sockets.flatMap((socket) => {
+            const usuario = socket.data.usuario;
+            return usuario?.rol === 'EMPLEADO' &&
+              this.esAreaTransferencia(usuario.area)
+              ? [usuario.area]
+              : [];
+          }),
+        ),
+      ];
+
+      for (const socket of sockets) {
+        if (socket.data.usuario?.rol === 'ADMIN') {
+          socket.emit('presencia:empleados', { areas: areasEnLinea });
+        }
+      }
+    } catch (error) {
+      console.error('No se pudo actualizar la presencia de empleados:', error);
+    }
   }
 
   @SubscribeMessage('transferencia:invitar')

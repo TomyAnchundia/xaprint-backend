@@ -11,15 +11,16 @@ describe('PedidosGateway transferencias', () => {
   let emitirA: jest.Mock;
   let emitirEventoSala: jest.Mock;
   let emitirEventoGlobal: jest.Mock;
+  let verificarToken: jest.Mock;
   type SocketTest = Parameters<PedidosGateway['invitarTransferencia']>[1];
 
-  function crearSocket(id: string, usuario?: object) {
+  function crearSocket(id: string, usuario?: object, token?: string) {
     const emitir = jest.fn();
     return {
       socket: {
         id,
         data: usuario ? { usuario } : {},
-        handshake: { auth: {} },
+        handshake: { auth: token ? { token } : {} },
         emit: emitir,
         disconnect: jest.fn(),
       } as unknown as SocketTest,
@@ -33,8 +34,9 @@ describe('PedidosGateway transferencias', () => {
     emitirA = jest.fn().mockReturnValue({ emit: emitirEventoSala });
     emitirEventoGlobal = jest.fn();
 
+    verificarToken = jest.fn();
     const jwtService = {
-      verifyAsync: jest.fn(),
+      verifyAsync: verificarToken,
     } as unknown as JwtService;
     gateway = new PedidosGateway(jwtService);
     gateway.server = {
@@ -42,6 +44,71 @@ describe('PedidosGateway transferencias', () => {
       to: emitirA,
       emit: emitirEventoGlobal,
     } as unknown as typeof gateway.server;
+  });
+
+  it('envía el estado actual por área al conectarse un administrador', async () => {
+    const admin = crearSocket('admin', undefined, 'token-admin');
+    const empleadoUv = crearSocket('empleado-uv', {
+      id: 2,
+      username: 'uv',
+      rol: 'EMPLEADO',
+      area: 'UV',
+    });
+    const diseñador = crearSocket('diseno', {
+      id: 3,
+      username: 'diseno',
+      rol: 'DISENADOR',
+      area: null,
+    });
+    obtenerSockets.mockResolvedValue([
+      admin.socket,
+      empleadoUv.socket,
+      diseñador.socket,
+    ]);
+    verificarToken.mockResolvedValue({
+      sub: 1,
+      username: 'admin',
+      rol: 'ADMIN',
+      area: null,
+    });
+
+    await gateway.handleConnection(admin.socket);
+
+    expect(admin.emitir).toHaveBeenCalledWith('presencia:empleados', {
+      areas: ['UV'],
+    });
+    expect(empleadoUv.emitir).not.toHaveBeenCalled();
+    expect(diseñador.emitir).not.toHaveBeenCalled();
+  });
+
+  it('notifica a los administradores cuando un empleado entra y sale', async () => {
+    const admin = crearSocket('admin', {
+      id: 1,
+      username: 'admin',
+      rol: 'ADMIN',
+      area: null,
+    });
+    const empleado = crearSocket('empleado-31', undefined, 'token-empleado');
+    obtenerSockets.mockResolvedValue([admin.socket, empleado.socket]);
+    verificarToken.mockResolvedValue({
+      sub: 2,
+      username: 'textil31',
+      rol: 'EMPLEADO',
+      area: 'TEXTIL31',
+    });
+
+    await gateway.handleConnection(empleado.socket);
+
+    expect(admin.emitir).toHaveBeenLastCalledWith('presencia:empleados', {
+      areas: ['TEXTIL31'],
+    });
+
+    obtenerSockets.mockResolvedValue([admin.socket]);
+    await gateway.handleDisconnect(empleado.socket);
+
+    expect(admin.emitir).toHaveBeenLastCalledWith('presencia:empleados', {
+      areas: [],
+    });
   });
 
   it('notifica inventario sin emitir cambios financieros', () => {
